@@ -13,6 +13,18 @@ AC-6 [Medium]:   Model boş routes (`routes: []`) döndürdüğünde ve son mode
 """
 
 import pytest
+
+import asyncio as _asyncio_run_mod
+import functools as _functools
+
+
+def _async_test(fn):
+    """pytest-asyncio yok (projede yeni bagimlilik eklenmez): async testi
+    senkron sarip asyncio.run ile calistirir."""
+    @_functools.wraps(fn)
+    def _wrapper(*args, **kwargs):
+        return _asyncio_run_mod.run(fn(*args, **kwargs))
+    return _wrapper
 import os
 import sys
 import json
@@ -164,7 +176,7 @@ class TestStageMergeCallCount:
                     f"Expected 1 DeepSeek API call, but got {call_count['deepseek']}. " \
                     "Stage 1 is still making a separate call."
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_retry_chain_preserved_on_429_error(self):
         """
         AC-2 [Critical]: Given DeepSeek returns 429 (rate limit),
@@ -229,7 +241,7 @@ class TestStageMergeCallCount:
                     assert len(result) > 0 or result == [], \
                         "Result should be a valid list (empty or with routes)"
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_all_models_exhausted_behavior_unchanged(self):
         """
         AC-6 [Medium]: Given both DeepSeek and Groq fail,
