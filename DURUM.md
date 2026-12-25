@@ -28,6 +28,8 @@ Mimari özet: `artifacts/proje-anlama/mimari-ozet.md`
 
 - 2026-12-25 (finans, `artifacts/finans/`): USD/TRY ≈ 51,6. DeepSeek flash 5'li toplu: ilan başı 1,9–3,8 kuruş; aylık A (gerçek ~220 ham/gün) 57–114 TL, B (5x) 286–572 TL, C (500/saat zirve) 2.078–4.157 TL. Tekli istek ~3 kat pahalı. Önerilen bütçe A 250 / B 1.200 / C 8.500 TL; saatlik tavan A-B için 9 TL yeterli, C için 20 TL. Maliyet iş modelinde belirleyici kalem değil (Perplexity + ChatGPT; ChatGPT cevabı yarım kaldı). Qwen Flash intl ($0,05/$0,40) ve Gemini 2.5 Flash-Lite ($0,10/$0,40) daha ucuz ama KVKK/veri şartı doğrulanmalı.
 
+- 2026-12-25 (gelir, `artifacts/finans/gelir-*.md`): Türk emsaller (kaynaklı): Yükbul nakliyeci ₺1.999/ay; NakliyeBul nakliyeci 499 TL/ay (yük sahibi ücretsiz, ek 10 iletişim 149 TL); TIRport nakliyeciye ücretsiz/%0 komisyon. İki model de öneriyor: önce ücretsiz borsa (likidite), sonra nakliyeci Premium 199-499 TL/ay (anlık yük alarmı, rota/dönüş yükü). Sabit gider ~400-4.000 TL/ay → başabaş 2-22 abone. LLM gelirin <%1-4'ü. EN BÜYÜK RİSK: WhatsApp şartları otomatik veri toplamayı yasaklıyor + KVKK (telefon/isim yayını için hukuki dayanak/açık rıza) — iki model de teyit etti; avukat görüşü gerekli.
+
 ## Ölçümler (artifacts/)
 
 - `olcum/olcum-sonuc.md`: birebir tekrar %8-28, çöp %7-12, kuralla çözülebilir %38 (kesinlik %93). 500 ham ilan → ~206-244 LLM ilanı/saat.
