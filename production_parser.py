@@ -32,6 +32,11 @@ class ProductionParser:
         """Parse message - compatible with GroupBasedParser API."""
         return self.parser.parse(message)
     
+    def parse_batch_message(self, items: list) -> dict:
+        """Toplu ayrıştırma: [{"id", "text"}] -> {id: routes}. Her sonuç parse_message ile aynı biçimde."""
+        import asyncio
+        return asyncio.run(self.parser.parse_batch_async(items))
+
     def parse_messages(self, messages: list):
         """Parse multiple messages."""
         all_results = []

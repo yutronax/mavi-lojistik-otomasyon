@@ -135,6 +135,230 @@ def release_hourly_reservation():
         logger.error(f"Saatlik rezervasyon geri alma hatası: {e}")
         pass
 
+# Tekli ve toplu yol ortak istem parçaları (text_gen_parser: parse_async / parse_batch_async)
+SYSTEM_PROMPT_TR = """You are a Turkish logistics parsing expert. Output ONLY valid JSON.
+LOGISTICS ABBREVIATIONS & RULES:
+- "İ." or "İZM" followed by "KEMALPAŞA" ALWAYS means "İZMİR / KEMALPAŞA".
+- "K.PAŞA" or "K. PASA" usually means "KEMALPAŞA".
+- EXTREME PRIORITY: If "BURSA" is mentioned anywhere in the message, "KEMALPAŞA" or "K.PAŞA" MUST be extracted as "BURSA / MUSTAFAKEMALPAŞA". DO NOT extract it as İzmir if Bursa is present.
+- "İST" = İSTANBUL, "İZM" = İZMİR, "ANK" = ANKARA, "KOC" = KOCAELİ.
+- "M." followed by "YATAĞAN" means "MUĞLA / YATAĞAN".
+- "DİLOVASI" is a district in KOCAELİ.
+- "GEBZE" is a district in KOCAELİ.
+- "X'TEN Y'YE" or "X - Y" patterns: X is ORIGIN, Y is DESTINATION.
+
+VALID TURKISH CITIES: ADANA, ADIYAMAN, AFYONKARAHİSAR, AĞRI, AKSARAY, AMASYA, ANKARA, ANTALYA, ARDAHAN, ARTVİN, AYDIN, BALIKESİR, BARTIN, BATMAN, BAYBURT, BİLECİK, BİNGÖL, BİTLİS, BOLU, BURDUR, BURSA, ÇANAKKALE, ÇANKIRI, ÇORUM, DENİZLİ, DİYARBAKIR, DÜZCE, EDİRNE, ELAZIĞ, ERZİNCAN, ERZURUM, ESKİŞEHİR, GAZİANTEP, GİRESUN, GÜMÜŞHANE, HAKKARİ, HATAY, IĞDIR, ISPARTA, MERSİN, İSTANBUL, İZMİR, KAHRAMANMARAŞ, KARABÜK, KARAMAN, KARS, KASTAMONU, KAYSERİ, KIRIKKALE, KIRKLARELİ, KIRŞEHİR, KİLİS, KOCAELİ, KONYA, KÜTAHYA, MALATYA, MANİSA, MARDİN, MUĞLA, MUŞ, NEVŞEHİR, NİĞDE, ORDU, OSMANİYE, RİZE, SAKARYA, SAMSUN, SİİRT, SİNOP, SİVAS, ŞANLIURFA, ŞIRNAK, TEKİRDAĞ, TOKAT, TRABZON, TUNCELİ, UŞAK, VAN, YALOVA, YOZGAT, ZONGULDAK."""
+
+EXTRACTION_RULES_TR = """EXTRACTION & LOGIC RULES:
+5. GLOBAL ORIGIN (HEADER-BASED): If a line contains "LOCATION YÜKLER", "LOCATION YÜKLER:", "LOCATION ÇIKIŞLI", "LOCATION YÜKLEME" or similar, that LOCATION is ALWAYS the ORIGIN (nereden) for ALL subsequent locations until a '---' separator or a new header appears. Words like "ORGANİZE", "ERCİYES", "HAL" are qualifiers (industrial zone, market area), NOT locations.
+6. VERTICAL LISTS (MANY-TO-ONE): In a vertical list following an origin header, EVERY line between the header and the next '---' separator is a DESTINATION (nereye) from that header's origin. Even if a line contains a city name like "ORDU merkez" or "Amasya merkez", it is still a DESTINATION, not a new origin. The header is ALWAYS the start, the list items are ALWAYS the ends.
+7. MULTI-DESTINATION (X NOKTA): Expressions like "ADANA 3 NOKTA" or "İZMİR 2 NOKTA" indicate that the location mentioned (ADANA, İZMİR) is the DESTINATION.
+8. PLUS SIGN IN LIST: If a line in a vertical list is "DÜZCE + İSTANBUL" or "Akhisar + Saruhanlı", it means two separate destinations.
+9. VERTICAL LIST RESET (STRICT): If a line contains "ÇIKIŞLI", "YÜKLEME", "KALKIŞ", "YÜKLER", "YÜKLER:" or if a "---" separator appears, the previous global origin is RESET. The NEW location on that line becomes the global origin. EVERY section separated by '---' is INDEPENDENT — origins NEVER carry across '---'.
+10. NO CHAINING (ABSOLUTE RULE): In a vertical list under "ORIGIN YÜKLER:", each item is a destination FROM that origin. NEVER create routes from one list item to the next. If the header is "ANKARA YÜKLER:" and items are "Sakarya Ferizli", "İstanbul Tuzla", "İzmir Dikili", the routes are: ANKARA->SAKARYA/FERİZLİ, ANKARA->İSTANBUL/TUZLA, ANKARA->İZMİR/DİKİLİ. NEVER Ferizli->Tuzla or Tuzla->İzmir.
+11. MANY-TO-MANY COMBINATIONS: If a message says "X ve Y'den -> A ve B'ye", you MUST create 4 routes: (X->A), (X->B), (Y->A), (Y->B). Combinations are mandatory.
+12. MULTI-ROUTE SYMBOLS: 
+   - "X'den Y ve Z'ye" = (X->Y) and (X->Z). 
+   - "X + Y + Z -> A" or "X/Y/Z -> A" = (X->A), (Y->A), (Z->A).
+13. IGNORE NUMBERS IN LISTS (STRICT): If a location is followed by a number (e.g., "KONYA 400+", "BOZKIR 700", "2 ARAÇ"), that number is a price or quantity. It is NOT a district. Use "MERKEZ" as district if no real district name is found.
+14. COMPANY NAME: Extract company/person into "isim".
+15. NO GUESSING: If a district is not explicitly mentioned, use "MERKEZ". Do NOT use "MALTEPE" or others as default.
+16. ISTANBUL DISTRICTS: If you see "AVR", set nereye_ilce="AVR". If you see "AND", set nereye_ilce="AND".
+17. GLOBAL DESTINATION: If a message says "X VARIŞLI" at the top, X is the DESTINATION for all origins listed below.
+18. PRICE RULE: ALWAYS set "fiyat" to "SORUNUZ" regardless of any numbers in the message.
+19. NO HALLUCINATION (CRITICAL): If you cannot find a valid origin or destination, do NOT guess. Return an empty list "routes": [] instead of inventing locations like İstanbul or others.
+20. VEHICLE COUNT: "3. Araç Lazım" or "2 Araç" means a single shipment with that quantity. NEVER create multiple duplicate routes because of a vehicle count.
+21. "MERKEZ" KEYWORD: When a list item says "Ordu merkez" or "Sivas merkez", "merkez" means the city center district. The city name IS the destination city, and district is "MERKEZ". It does NOT mean a new origin.
+
+EXAMPLE OF MULTI-SECTION MESSAGE (MOST COMMON FORMAT):
+Message:
+BURSA YÜKLER:
+Adana merkez
+Mersin Tarsus
+13.60 Tır
+---
+KONYA KARATAY YÜKLER:
+İzmir Aliağa
+Manisa Akhisar
+---
+SAMSUN YÜKLER:
+Ankara merkez
+Expected Logic:
+- Section 1 (Origin=BURSA/MERKEZ): BURSA -> ADANA/MERKEZ, BURSA -> MERSİN/TARSUS
+- Section 2 (Origin=KONYA/KARATAY): KONYA/KARATAY -> İZMİR/ALİAĞA, KONYA/KARATAY -> MANİSA/AKHİSAR
+- Section 3 (Origin=SAMSUN/MERKEZ): SAMSUN -> ANKARA/MERKEZ
+CRITICAL: Tarsus->Aliağa is WRONG (chaining). Each section is independent!
+
+EXAMPLE OF VERTICAL LIST RESET:
+Message:
+İZMİR ÇIKIŞLI
+MANİSA
+---
+BALIKESİR ÇIKIŞLI
+İSTANBUL
+Expected Logic:
+- Route 1: İZMİR -> MANİSA
+- Route 2: BALIKESİR -> İSTANBUL (Reset worked!)
+
+EXAMPLE OF MANY-TO-MANY:
+Message: "İzmir ve Aydın'dan -> İstanbul ve Ankara'ya"
+Expected Routes: (İzmir->İstanbul), (İzmir->Ankara), (Aydın->İstanbul), (Aydın->Ankara)
+
+EXAMPLE OF VERTICAL LIST WITH NUMBERS:
+Message:
+AKSARAY AK ALÇIDAN YÜKLER
+KONYA 400+
+ÇUMRA 400+
+Expected Logic:
+- Origin: AKSARAY
+- Route 1: AKSARAY -> KONYA (MERKEZ)
+- Route 2: AKSARAY -> ÇUMRA (KONYA)"""
+
+
+# ---------------- TOPLU (5'li grup) YOL SABİTLERİ ----------------
+BATCH_MAX_ITEMS = 5          # Kalite testi: 5'li grupta yanlış ID yok, 15'li grupta var -> üst sınır 5
+BATCH_MAX_TOKENS = 4000
+PROVIDER_MAX_ATTEMPTS = 3    # Sağlayıcı başına en çok deneme (SDK iç retry'ı kapalı: max_retries=0)
+GLM_DEFAULT_BASE_URL = "https://open.bigmodel.cn/api/paas/v4/"
+GLM_DEFAULT_MODEL = "glm-4-flash"
+GEMINI_BATCH_MODEL = "gemini-flash-lite-latest"
+# Tekli çıktıdaki sevkiyat anahtarlarıyla birebir aynı (uzun adlar)
+BATCH_ROUTE_KEYS = ["nereden_il", "nereden_ilce", "nereye_il", "nereye_ilce", "type", "isim"]
+BATCH_REQUIRED_KEYS = ("nereden_il", "nereye_il")
+
+TOPLU_HEADER_TR = """Aşağıda [ID:n] etiketli birden çok BAĞIMSIZ lojistik ilanı var. Her ilan için AYRI bir nesne üret.
+Her ID yalnız kendi metnine dayanır; başka ilanın telefon, güzergâh, tonaj veya fiyatını aktarma.
+Harici ID üretme; yalnız verilen [ID:n] etiketlerini kullan. Her ID tam bir kez yer almalı; hiçbir ID atlanmamalı.
+Bilgi yoksa o alanı hiç yazma (null, boş metin veya boş liste yazma). Kurallar her ilana tek tek uygulanır.
+"""
+
+TOPLU_OUTPUT_TR = """
+ÇIKTI BİÇİMİ (YALNIZ JSON, başka metin yok):
+{"items": [{"id": "<etiket numarası>", "akil_yurutme": "<kısa muhakeme>", "shipments": [{"nereden_il": "...", "nereden_ilce": "...", "nereye_il": "...", "nereye_ilce": "...", "type": "...", "isim": "..."}]}]}
+- "akil_yurutme" her öğede shipments'ten ÖNCE gelir.
+- Her shipment'ta nereden_il ve nereye_il zorunludur; ilanda il gerçekten yoksa "bilinmiyor" yaz.
+- Bilinmeyen alanı hiç yazma; null üretme.
+- İlanda sevkiyat yoksa "shipments": [] (geçerli sonuçtur).
+"""
+
+
+def _batch_response_schema(n):
+    """Gemini response_schema: id enum 1..n, shipments zorunlu."""
+    ids = [str(k) for k in range(1, n + 1)]
+    route = {"type": "OBJECT",
+             "properties": {k: {"type": "STRING", "nullable": True} for k in BATCH_ROUTE_KEYS},
+             "required": list(BATCH_REQUIRED_KEYS)}
+    item = {"type": "OBJECT",
+            "properties": {"id": {"type": "STRING", "enum": ids},
+                           "akil_yurutme": {"type": "STRING"},
+                           "shipments": {"type": "ARRAY", "items": route}},
+            "required": ["id", "shipments"]}
+    return {"type": "OBJECT", "properties": {"items": {"type": "ARRAY", "items": item}},
+            "required": ["items"]}
+
+
+def _batch_error_info(exc):
+    """(yeniden denenebilir mi, Retry-After saniye) — 429, 5xx, timeout yeniden denenir."""
+    code = getattr(exc, 'status_code', None)
+    if code is None:
+        code = getattr(exc, 'code', None)
+    response = getattr(exc, 'response', None)
+    if code is None and response is not None:
+        code = getattr(response, 'status_code', None)
+    retry_after = None
+    try:
+        raw = response.headers.get('retry-after') if response is not None else None
+        if raw:
+            retry_after = min(60.0, float(raw))
+    except Exception:
+        retry_after = None
+    text = str(exc)
+    if not isinstance(code, int):
+        m = re.search(r'\b(429|5\d\d)\b', text)
+        code = int(m.group(1)) if m else None
+    name = type(exc).__name__.lower()
+    timeout = isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or 'timeout' in name or 'timed out' in text.lower()
+    retryable = timeout or code == 429 or (isinstance(code, int) and code >= 500)
+    return retryable, retry_after
+
+
+class _BatchCapExceeded(Exception):
+    """Saatlik harcama limiti aşıldı: toplu sağlayıcı zinciri durdurulur."""
+
+
+def _decode_batch_response(text, n):
+    """Toplu yanıtı çözer. Dönüş: ({pozisyon(1..n): [route, ...]}, [sorunlu pozisyonlar]).
+    Bozuk JSON -> ValueError. Mükerrer/aralık dışı/eksik ID, zorunlu alan eksik veya
+    Kiril yazım sorunlu sayılır (o ilan tekli yolla yeniden işlenir). Boş shipments geçerli."""
+    try:
+        obj = json.loads(text)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"batch JSON parse hatası: {e}")
+    items = obj.get('items') if isinstance(obj, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("batch yanıtında 'items' listesi yok")
+
+    cyrillic = re.compile(r'[Ѐ-ӿ]')
+    good, bad, seen = {}, set(), set()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        raw_id = it.get('id')
+        if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+            k = raw_id
+        elif isinstance(raw_id, str) and re.fullmatch(r'[0-9]+', raw_id):
+            k = int(raw_id)
+        else:
+            k = None  # tam sayı ya da yalnız rakamlardan oluşan string değilse geçersiz
+        if k is None or not (1 <= k <= n):
+            continue  # aralık dışı ID: yok say (eksik sayılacak)
+        if k in seen:
+            bad.add(k)  # mükerrer ID: iki kaydı da güvenilmez say
+            good.pop(k, None)
+            continue
+        seen.add(k)
+        shipments = it.get('shipments')
+        if not isinstance(shipments, list):
+            bad.add(k)
+            continue
+        routes, item_bad = [], False
+        for s in shipments:
+            if not isinstance(s, dict):
+                item_bad = True
+                break
+            d = {}
+            for key in BATCH_ROUTE_KEYS:
+                if key not in s:
+                    d[key] = None
+                    continue
+                v = s.get(key)
+                v = None if v is None else str(v).strip()
+                if v is not None and v.lower() == 'bilinmiyor':
+                    v = None
+                if v == '':
+                    v = None
+                d[key] = v
+            if any(s.get(req) is None or str(s.get(req)).strip() == '' for req in BATCH_REQUIRED_KEYS):
+                item_bad = True
+                break
+            if cyrillic.search(str(d.get('nereden_il') or '')) or cyrillic.search(str(d.get('nereye_il') or '')):
+                item_bad = True
+                break
+            routes.append(d)
+        if item_bad:
+            bad.add(k)
+        else:
+            good[k] = routes
+
+    missing = [k for k in range(1, n + 1) if k not in seen]
+    bad.update(missing)
+    bad.update(k for k in list(good) if k in bad)
+    for k in list(good):
+        if k in bad:
+            good.pop(k, None)
+    return good, sorted(bad)
+
+
 class TextGenParser:
     """Async/Parallel Groq (Llama 3.1) based parser with Traffic Control."""
     
@@ -198,6 +422,9 @@ class TextGenParser:
             cost = 0.0
             if "deepseek" in model_name:
                 cost = (input_tokens * 0.27 / 1_000_000) + (output_tokens * 1.10 / 1_000_000)
+            elif "glm" in model_name:
+                # GLM-4-Flash tahmini fiyat (kur/fiyat değişebilir): $0.10 / 1M girdi+çıktı
+                cost = (input_tokens * 0.10 / 1_000_000) + (output_tokens * 0.10 / 1_000_000)
             elif "flash" in model_name:
                 # $0.075 / 1M input, $0.30 / 1M output (Gemini Flash)
                 cost = (input_tokens * 0.075 / 1_000_000) + (output_tokens * 0.30 / 1_000_000)
@@ -230,6 +457,10 @@ class TextGenParser:
                 # Detect provider from model name
                 if "deepseek" in model_name:
                     provider = "deepseek"
+                elif "glm" in model_name:
+                    provider = "glm"
+                elif "gemini" in model_name:
+                    provider = "gemini"
                 else:
                     provider = "groq"
 
@@ -399,18 +630,7 @@ class TextGenParser:
         # 3. Final Parse Call (Stage 2)
         target_model = self._get_model_for_message(message)
         
-        system_prompt = """You are a Turkish logistics parsing expert. Output ONLY valid JSON.
-LOGISTICS ABBREVIATIONS & RULES:
-- "İ." or "İZM" followed by "KEMALPAŞA" ALWAYS means "İZMİR / KEMALPAŞA".
-- "K.PAŞA" or "K. PASA" usually means "KEMALPAŞA".
-- EXTREME PRIORITY: If "BURSA" is mentioned anywhere in the message, "KEMALPAŞA" or "K.PAŞA" MUST be extracted as "BURSA / MUSTAFAKEMALPAŞA". DO NOT extract it as İzmir if Bursa is present.
-- "İST" = İSTANBUL, "İZM" = İZMİR, "ANK" = ANKARA, "KOC" = KOCAELİ.
-- "M." followed by "YATAĞAN" means "MUĞLA / YATAĞAN".
-- "DİLOVASI" is a district in KOCAELİ.
-- "GEBZE" is a district in KOCAELİ.
-- "X'TEN Y'YE" or "X - Y" patterns: X is ORIGIN, Y is DESTINATION.
-
-VALID TURKISH CITIES: ADANA, ADIYAMAN, AFYONKARAHİSAR, AĞRI, AKSARAY, AMASYA, ANKARA, ANTALYA, ARDAHAN, ARTVİN, AYDIN, BALIKESİR, BARTIN, BATMAN, BAYBURT, BİLECİK, BİNGÖL, BİTLİS, BOLU, BURDUR, BURSA, ÇANAKKALE, ÇANKIRI, ÇORUM, DENİZLİ, DİYARBAKIR, DÜZCE, EDİRNE, ELAZIĞ, ERZİNCAN, ERZURUM, ESKİŞEHİR, GAZİANTEP, GİRESUN, GÜMÜŞHANE, HAKKARİ, HATAY, IĞDIR, ISPARTA, MERSİN, İSTANBUL, İZMİR, KAHRAMANMARAŞ, KARABÜK, KARAMAN, KARS, KASTAMONU, KAYSERİ, KIRIKKALE, KIRKLARELİ, KIRŞEHİR, KİLİS, KOCAELİ, KONYA, KÜTAHYA, MALATYA, MANİSA, MARDİN, MUĞLA, MUŞ, NEVŞEHİR, NİĞDE, ORDU, OSMANİYE, RİZE, SAKARYA, SAMSUN, SİİRT, SİNOP, SİVAS, ŞANLIURFA, ŞIRNAK, TEKİRDAĞ, TOKAT, TRABZON, TUNCELİ, UŞAK, VAN, YALOVA, YOZGAT, ZONGULDAK."""
+        system_prompt = SYSTEM_PROMPT_TR
 
         # Prepare STEP-BY-STEP REASONING instruction for complex messages (150+ chars)
         reasoning_instruction = ""
@@ -428,70 +648,7 @@ Then convert this exact reasoning into the "routes" JSON array — the JSON must
         user_prompt = f"""Extract ALL routes from this message.
 STRICT RULE: Only extract routes explicitly stated. Do NOT invent locations.
 {reasoning_instruction}
-EXTRACTION & LOGIC RULES:
-5. GLOBAL ORIGIN (HEADER-BASED): If a line contains "LOCATION YÜKLER", "LOCATION YÜKLER:", "LOCATION ÇIKIŞLI", "LOCATION YÜKLEME" or similar, that LOCATION is ALWAYS the ORIGIN (nereden) for ALL subsequent locations until a '---' separator or a new header appears. Words like "ORGANİZE", "ERCİYES", "HAL" are qualifiers (industrial zone, market area), NOT locations.
-6. VERTICAL LISTS (MANY-TO-ONE): In a vertical list following an origin header, EVERY line between the header and the next '---' separator is a DESTINATION (nereye) from that header's origin. Even if a line contains a city name like "ORDU merkez" or "Amasya merkez", it is still a DESTINATION, not a new origin. The header is ALWAYS the start, the list items are ALWAYS the ends.
-7. MULTI-DESTINATION (X NOKTA): Expressions like "ADANA 3 NOKTA" or "İZMİR 2 NOKTA" indicate that the location mentioned (ADANA, İZMİR) is the DESTINATION.
-8. PLUS SIGN IN LIST: If a line in a vertical list is "DÜZCE + İSTANBUL" or "Akhisar + Saruhanlı", it means two separate destinations.
-9. VERTICAL LIST RESET (STRICT): If a line contains "ÇIKIŞLI", "YÜKLEME", "KALKIŞ", "YÜKLER", "YÜKLER:" or if a "---" separator appears, the previous global origin is RESET. The NEW location on that line becomes the global origin. EVERY section separated by '---' is INDEPENDENT — origins NEVER carry across '---'.
-10. NO CHAINING (ABSOLUTE RULE): In a vertical list under "ORIGIN YÜKLER:", each item is a destination FROM that origin. NEVER create routes from one list item to the next. If the header is "ANKARA YÜKLER:" and items are "Sakarya Ferizli", "İstanbul Tuzla", "İzmir Dikili", the routes are: ANKARA->SAKARYA/FERİZLİ, ANKARA->İSTANBUL/TUZLA, ANKARA->İZMİR/DİKİLİ. NEVER Ferizli->Tuzla or Tuzla->İzmir.
-11. MANY-TO-MANY COMBINATIONS: If a message says "X ve Y'den -> A ve B'ye", you MUST create 4 routes: (X->A), (X->B), (Y->A), (Y->B). Combinations are mandatory.
-12. MULTI-ROUTE SYMBOLS: 
-   - "X'den Y ve Z'ye" = (X->Y) and (X->Z). 
-   - "X + Y + Z -> A" or "X/Y/Z -> A" = (X->A), (Y->A), (Z->A).
-13. IGNORE NUMBERS IN LISTS (STRICT): If a location is followed by a number (e.g., "KONYA 400+", "BOZKIR 700", "2 ARAÇ"), that number is a price or quantity. It is NOT a district. Use "MERKEZ" as district if no real district name is found.
-14. COMPANY NAME: Extract company/person into "isim".
-15. NO GUESSING: If a district is not explicitly mentioned, use "MERKEZ". Do NOT use "MALTEPE" or others as default.
-16. ISTANBUL DISTRICTS: If you see "AVR", set nereye_ilce="AVR". If you see "AND", set nereye_ilce="AND".
-17. GLOBAL DESTINATION: If a message says "X VARIŞLI" at the top, X is the DESTINATION for all origins listed below.
-18. PRICE RULE: ALWAYS set "fiyat" to "SORUNUZ" regardless of any numbers in the message.
-19. NO HALLUCINATION (CRITICAL): If you cannot find a valid origin or destination, do NOT guess. Return an empty list "routes": [] instead of inventing locations like İstanbul or others.
-20. VEHICLE COUNT: "3. Araç Lazım" or "2 Araç" means a single shipment with that quantity. NEVER create multiple duplicate routes because of a vehicle count.
-21. "MERKEZ" KEYWORD: When a list item says "Ordu merkez" or "Sivas merkez", "merkez" means the city center district. The city name IS the destination city, and district is "MERKEZ". It does NOT mean a new origin.
-
-EXAMPLE OF MULTI-SECTION MESSAGE (MOST COMMON FORMAT):
-Message:
-BURSA YÜKLER:
-Adana merkez
-Mersin Tarsus
-13.60 Tır
----
-KONYA KARATAY YÜKLER:
-İzmir Aliağa
-Manisa Akhisar
----
-SAMSUN YÜKLER:
-Ankara merkez
-Expected Logic:
-- Section 1 (Origin=BURSA/MERKEZ): BURSA -> ADANA/MERKEZ, BURSA -> MERSİN/TARSUS
-- Section 2 (Origin=KONYA/KARATAY): KONYA/KARATAY -> İZMİR/ALİAĞA, KONYA/KARATAY -> MANİSA/AKHİSAR
-- Section 3 (Origin=SAMSUN/MERKEZ): SAMSUN -> ANKARA/MERKEZ
-CRITICAL: Tarsus->Aliağa is WRONG (chaining). Each section is independent!
-
-EXAMPLE OF VERTICAL LIST RESET:
-Message:
-İZMİR ÇIKIŞLI
-MANİSA
----
-BALIKESİR ÇIKIŞLI
-İSTANBUL
-Expected Logic:
-- Route 1: İZMİR -> MANİSA
-- Route 2: BALIKESİR -> İSTANBUL (Reset worked!)
-
-EXAMPLE OF MANY-TO-MANY:
-Message: "İzmir ve Aydın'dan -> İstanbul ve Ankara'ya"
-Expected Routes: (İzmir->İstanbul), (İzmir->Ankara), (Aydın->İstanbul), (Aydın->Ankara)
-
-EXAMPLE OF VERTICAL LIST WITH NUMBERS:
-Message:
-AKSARAY AK ALÇIDAN YÜKLER
-KONYA 400+
-ÇUMRA 400+
-Expected Logic:
-- Origin: AKSARAY
-- Route 1: AKSARAY -> KONYA (MERKEZ)
-- Route 2: AKSARAY -> ÇUMRA (KONYA)
+{EXTRACTION_RULES_TR}
 
 {loc_context}
 {rules_context}
@@ -660,6 +817,186 @@ Return ONLY a JSON object in this format:
             logger.error(f"🚨 PARSE FAILED: All models exhausted. Last error: {last_error[:200]}")
         release_hourly_reservation()  # AC-3: Tüm modeller başarısız, rezervasyon geri al
         return []
+
+    # ---------------- TOPLU (5'li grup) YOLU ----------------
+    def _batch_provider_chain(self) -> list:
+        """LLM_PROVIDER_ORDER sırası; anahtarı olmayan sağlayıcılar atlanır."""
+        order = os.getenv('LLM_PROVIDER_ORDER', 'deepseek,gemini,glm')
+        chain = []
+        for name in (p.strip().lower() for p in order.split(',')):
+            if not name or name in chain:
+                continue
+            if name == 'deepseek':
+                ok = bool(os.getenv('DEEPSEEK_API_KEY'))
+                if not ok:
+                    try:
+                        ok = bool(self.key_manager.get_active_key())
+                    except Exception:
+                        ok = False
+            elif name == 'gemini':
+                ok = bool(os.getenv('GEMINI_API_KEY'))
+            elif name == 'glm':
+                ok = bool(os.getenv('GLM_API_KEY'))
+            else:
+                ok = False
+            if ok:
+                chain.append(name)
+        return chain
+
+    def _build_batch_user_prompt(self, group: list) -> str:
+        """Sabit kısım (başlık + kurallar + çıktı biçimi) önce; ilana değişen kısım sonra."""
+        parts = [TOPLU_HEADER_TR, EXTRACTION_RULES_TR, TOPLU_OUTPUT_TR, "\nİLANLAR:\n"]
+        for pos, g in enumerate(group, 1):
+            parts.append(f"[ID:{pos}]{g['rules_context']}\n{g['loc_context']}\nMESSAGE TO PARSE:\n{g['msg'].strip()}\n---\n")
+        return "".join(parts)
+
+    async def _batch_call(self, provider: str, system_prompt: str, user_prompt: str, schema: dict) -> str:
+        """Tek sağlayıcı çağrısı (ham metin döndürür). Harcama _track_spend ile kaydedilir."""
+        if provider == 'gemini':
+            client = self._get_gemini_client()
+            response = await asyncio.to_thread(
+                client.models.generate_content,
+                model=GEMINI_BATCH_MODEL,
+                contents=f"{system_prompt}\n\n{user_prompt}",
+                config={"temperature": 0.0, "response_mime_type": "application/json", "response_schema": schema},
+            )
+            um = response.usage_metadata
+            self._track_spend(GEMINI_BATCH_MODEL, um.prompt_token_count, um.candidates_token_count)
+            return (response.text or "").strip()
+
+        if provider == 'deepseek':
+            model = self.model_robust
+            api_key = os.getenv("DEEPSEEK_API_KEY") or self.key_manager.get_active_key()
+            base_url = "https://api.deepseek.com"
+        elif provider == 'glm':
+            model = os.getenv('GLM_MODEL', GLM_DEFAULT_MODEL)
+            api_key = os.getenv('GLM_API_KEY')
+            base_url = os.getenv('GLM_BASE_URL', GLM_DEFAULT_BASE_URL)
+        else:
+            raise ValueError(f"bilinmeyen sağlayıcı: {provider}")
+
+        client = AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0)
+        try:
+            response = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
+                temperature=0.0,
+                response_format={"type": "json_object"},
+                max_tokens=BATCH_MAX_TOKENS,
+            )
+        finally:
+            await client.close()
+        # Harcama HER ZAMAN önce kaydedilir (kesilen/bozuk yanıt dahil); usage yoksa AttributeError -> çağıran rezervasyonu çözer
+        self._track_spend(model, response.usage.prompt_tokens, response.usage.completion_tokens)
+        if response.choices[0].finish_reason == 'length':
+            err = ValueError("truncated_at_max_tokens")
+            err.spend_tracked = True  # harcama zaten kaydedildi
+            raise err
+        return (response.choices[0].message.content or "").strip()
+
+    async def _acquire_semaphore_async(self):
+        """İptal güvenli edinme: blocking=False denenir, bekleme yalnız sleep sırasında yapılır.
+        Görev iptal edilirse semafor alınmamış olur (arka plan thread'i sonradan almaz, sızıntı yok).
+        Çağıran, dönüşten HEMEN sonra try/finally ile release etmelidir (aralarında await olmamalı)."""
+        while not self.semaphore.acquire(blocking=False):
+            await asyncio.sleep(0.05)
+
+    async def _run_batch_group(self, group: list, user_prompt: str):
+        """Sağlayıcı zinciri: sağlayıcı başına en çok 3 deneme (429/5xx/timeout backoff+jitter,
+        Retry-After'a uyar), bozuk JSON ya da kalıcı hata -> sıradaki sağlayıcı.
+        Dönüş: (good {pozisyon: routes}, bad [pozisyon]); zincir bitince hepsi bad."""
+        n = len(group)
+        schema = _batch_response_schema(n)
+        # threading.Semaphore: event loop'u bloklamadan, iptal güvenli şekilde edin
+        await self._acquire_semaphore_async()
+        try:
+            for provider in self._batch_provider_chain():
+                for attempt in range(PROVIDER_MAX_ATTEMPTS):
+                    # Her sağlayıcı denemesi ve retry'dan ÖNCE saatlik limit (kontrol + rezervasyon)
+                    if is_hourly_cap_exceeded():
+                        logger.warning("[BATCH] Saatlik harcama limiti aşıldı; sağlayıcı zinciri durduruldu.")
+                        raise _BatchCapExceeded()
+                    try:
+                        text = await self._batch_call(provider, SYSTEM_PROMPT_TR, user_prompt, schema)
+                    except BaseException as e:
+                        # CancelledError (Exception değil) dahil: harcama kaydedilmediyse rezervasyon geri alınır
+                        if not getattr(e, 'spend_tracked', False):
+                            release_hourly_reservation()
+                        if not isinstance(e, Exception):
+                            raise  # iptal/çıkış sinyali yutulmaz
+                        retryable, retry_after = _batch_error_info(e)
+                        logger.warning(f"[BATCH] {provider} hata (deneme {attempt+1}/{PROVIDER_MAX_ATTEMPTS}): {str(e)[:150]}")
+                        if retryable and attempt < PROVIDER_MAX_ATTEMPTS - 1:
+                            delay = retry_after if retry_after is not None else min(30.0, 2 ** attempt) + random.uniform(0, 1)
+                            await asyncio.sleep(delay)
+                            continue
+                        break  # kalıcı hata: sıradaki sağlayıcı
+                    try:
+                        good, bad = _decode_batch_response(text, n)
+                    except ValueError as e:
+                        logger.warning(f"[BATCH] {provider} geçersiz yanıt, sıradaki sağlayıcı: {e}")
+                        break
+                    return good, bad
+        finally:
+            self.semaphore.release()
+        return {}, list(range(1, n + 1))
+
+    async def parse_batch_async(self, items: list) -> dict:
+        """items: [{"id": harici_id, "text": ham_ilan}, ...] -> {harici_id: routes}.
+        Her sonuç parse_async ile aynı biçimdedir. Sorunlu ilanlar tekli parse_async ile yeniden işlenir."""
+        results = {}
+        pending = []
+        for it in items or []:
+            hid = it.get('id')
+            message = self._clean_message(it.get('text', '') or '')
+            relevant_rules = self.vehicle_matcher.get_relevant_rules(message)
+            rules_context = ""
+            if relevant_rules:
+                rules_context = "\n\nCRITICAL VEHICLE/LOAD TYPE RULES:\n"
+                for rule in relevant_rules:
+                    out = rule['output']
+                    rules_context += f"- If '{rule['pattern']}': Set arac_tipi={out.get('ARAÇ TİPİ')}, kasa_tipi={out.get('KASA TİPİ')}\n"
+            loc_context = self.city_validator.get_loc_context(message)
+            if "No specific location matches found" in loc_context and len(message) < 100:
+                logger.info(f"🚫 Hallucination protection triggered for: '{message}'")
+                release_hourly_reservation()
+                results[hid] = []
+                continue
+            pending.append({'id': hid, 'raw': it.get('text', '') or '', 'msg': message,
+                            'rules_context': rules_context, 'loc_context': loc_context})
+
+        for start in range(0, len(pending), BATCH_MAX_ITEMS):
+            group = pending[start:start + BATCH_MAX_ITEMS]
+            user_prompt = self._build_batch_user_prompt(group)
+            try:
+                good, bad = await self._run_batch_group(group, user_prompt)
+            except _BatchCapExceeded:
+                # Limit aşıldı: tekli yol da aynı limite takılır; ilanlar tekli yola düşmez, "limit aşıldı" (boş) sonucu
+                logger.warning("[BATCH] Saatlik limit aşıldı, kalan ilanlar tekli yola alınmadan boş sonuçlandı.")
+                for g in pending[start:]:
+                    results[g['id']] = []
+                    release_hourly_reservation()
+                break
+            # Reservasyon: her ilan için enqueue'da bir rezervasyon var; başarılı çağrı _track_spend ile birini çözer.
+            if good:
+                for _ in range(max(0, len(good) - 1)):
+                    release_hourly_reservation()
+            for pos, routes in good.items():
+                g = group[pos - 1]
+                message = g['msg'][:8000] if len(g['msg']) <= 8000 else g['msg'][:8000] + "... [TRUNCATED]"
+                feed = []
+                for r in routes:
+                    d = {k: ("" if r.get(k) is None else r.get(k)) for k in BATCH_ROUTE_KEYS}
+                    if not d['isim']:
+                        d['isim'] = 'Bilinmiyor'
+                    feed.append(d)
+                results[g['id']] = await self._process_raw_json_async(
+                    json.dumps({"routes": feed}, ensure_ascii=False), message)
+            for pos in bad:
+                g = group[pos - 1]
+                logger.info(f"[BATCH] Sorunlu ilan tekli yolla yeniden işleniyor: {g['id']}")
+                results[g['id']] = await self.parse_async(g['raw'])
+        return results
 
     async def parse_batch(self, messages: List[str]) -> List[List[Dict[str, Any]]]:
         """Processes multiple messages in parallel using asyncio.gather."""
