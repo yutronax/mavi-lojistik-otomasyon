@@ -1,0 +1,12 @@
+#!/bin/sh
+# Proje test kapisi: pytest basarisizsa commit durur.
+# stdin kapali (</dev/null) ve 10 dk sinir: test takimi kanca icinde ara sira asili kaliyordu.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+PY=python
+[ -x .venv/Scripts/python ] && PY=.venv/Scripts/python
+[ -x .venv/bin/python ] && PY=.venv/bin/python
+timeout 600 "$PY" -m pytest -q -p no:cacheprovider -o faulthandler_timeout=120 </dev/null
+rc=$?
+[ $rc -eq 124 ] && echo "pre-commit: pytest 10 dk sinirini asti (asili test)"
+[ $rc -ne 0 ] && { echo "pre-commit: pytest basarisiz (rc=$rc)"; exit 1; }
+exit 0

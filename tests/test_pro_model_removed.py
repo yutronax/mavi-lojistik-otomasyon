@@ -18,6 +18,18 @@ Acceptance Criteria:
 """
 
 import pytest
+
+import asyncio as _asyncio_run_mod
+import functools as _functools
+
+
+def _async_test(fn):
+    """pytest-asyncio yok (projede yeni bagimlilik eklenmez): async testi
+    senkron sarip asyncio.run ile calistirir."""
+    @_functools.wraps(fn)
+    def _wrapper(*args, **kwargs):
+        return _asyncio_run_mod.run(fn(*args, **kwargs))
+    return _wrapper
 import os
 import sys
 import inspect
@@ -108,7 +120,7 @@ class TestProModelRemoved:
             assert expected_models == ['deepseek-v4-flash', 'openai/gpt-oss-20b'], \
                 f"Expected [flash, groq], got {expected_models}"
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_parse_async_all_models_exhausted_behavior(self):
         """
         AC-6: Given flash VE Groq ikisi de başarısız olur (pro artık yok),

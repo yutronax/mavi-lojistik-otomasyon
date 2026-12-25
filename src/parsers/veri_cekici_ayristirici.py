@@ -209,6 +209,20 @@ MESSAGES_FILE = os.path.join(DATA_DIR, 'mesajlar.json')
 PROCESSED_FILE = os.path.join(DATA_DIR, 'onaylanmamis_ayristirilmis.json')
 LIVE_LOG_FILE = os.path.join(DATA_DIR, 'live_messages.json')
 
+# --- TOPLU LLM AYRIŞTIRMA (mikro-toplu) ---
+from src.utils.micro_batcher import MicroBatcher, parse_window_sec
+# LLM_BATCH_ENABLED=false iken davranış bugünküyle birebir aynıdır.
+def _env_int(name, default):
+    try:
+        return int(os.getenv(name, str(default)).strip() or default)
+    except ValueError:
+        return default
+
+LLM_BATCH_ENABLED = os.getenv('LLM_BATCH_ENABLED', 'false').strip().lower() in ('1', 'true', 'yes')
+LLM_BATCH_SIZE = max(1, min(5, _env_int('LLM_BATCH_SIZE', 5)))
+LLM_BATCH_WINDOW_SEC = parse_window_sec(os.getenv('LLM_BATCH_WINDOW_SEC', '60'))
+
+
 class OrchestratorSDK:
     def __init__(self):
         self.api_key_manager = get_default_manager(PROJECT_ROOT)
@@ -316,25 +330,94 @@ class OrchestratorSDK:
         """Kuyruktaki mesajları ana döngüden bağımsız olarak sürekli işler."""
         logger.info(f"[CPU] Worker döngüsü aktif (Max Workers: {self.max_parallel_workers}). Kuyruk izleniyor...")
         
+        batcher = MicroBatcher(LLM_BATCH_SIZE, LLM_BATCH_WINDOW_SEC) if LLM_BATCH_ENABLED else None
         while not self.stop_event.is_set():
             try:
                 # Bloklayarak bir sonraki mesajı bekle
-                msg = self.processing_queue.get(timeout=2)
+                wait = 2 if batcher is None else max(0.01, min(2, batcher.time_left(2)))
+                msg = self.processing_queue.get(timeout=wait)
                 
                 # Her mesaj için bir task oluştur ve hemen executor'a fırlat (beklemeden!)
                 api_key = next(self.api_key_cycle)
                 try:
-                    self.executor.submit(self._task_wrapper, msg, api_key)
+                    if batcher is None:
+                        self.executor.submit(self._task_wrapper, msg, api_key)
+                    else:
+                        full = batcher.add((msg, api_key))
+                        if full and not self._submit_batch(full):
+                            return
                 except RuntimeError:
                     # Interpreter kapanırken executor yeni iş kabul etmez — sessizce çık
                     logger.debug("[WORKER] Executor kapandı, worker döngüsü durduruluyor.")
+                    if batcher is None:
+                        self._release_message(msg)  # işe alınmadı: task_done tam bir kez
                     return
                 
             except queue.Empty:
-                continue
+                pass
             except Exception as e:
                 logger.error(f"Worker döngü hatası: {e}")
                 time.sleep(1)
+
+            # Pencere doldu ama grup dolmadıysa eksik grubu da gönder
+            if batcher is not None and batcher.due():
+                if not self._submit_batch(batcher.flush()):
+                    return
+
+        # Kapanış: bekleyen eksik grubu executor kapanmadan gönder (mesaj kaybı ve queue.join takılması olmasın)
+        if batcher is not None and batcher.items:
+            self._submit_batch(batcher.flush())
+
+    def _submit_batch(self, batch):
+        """Toplu grubu executor'a gönderir. Executor kapalıysa False döner."""
+        try:
+            self.executor.submit(self._batch_task_wrapper, batch)
+            return True
+        except RuntimeError:
+            logger.debug("[WORKER] Executor kapandı, toplu grup gönderilemedi.")
+            for msg, _ in batch:
+                self._release_message(msg)  # her mesaj için task_done tam bir kez
+            return False
+
+    def _batch_task_wrapper(self, batch):
+        """Grubu tek LLM isteğiyle ayrıştırır; sonuçları ID'ye göre eşler. Eşleşmeyen/hatalı -> tekli yol."""
+        items = [{"id": m.get('id'), "text": m.get('body', '') or ''} for m, _ in batch]
+        try:
+            parsed = self.base_parser.parse_batch_message(items) or {}
+        except Exception as e:
+            logger.error(f"[BATCH] Toplu ayrıştırma hatası, tekli yola dönülüyor: {e}")
+            parsed = {}
+        for msg, api_key in batch:
+            msg_id = msg.get('id')
+            try:
+                args = (msg, api_key, parsed[msg_id]) if msg_id in parsed else (msg, api_key)
+                result = self.process_message_task(args)
+                if result:
+                    self.save_results([result])
+                    logger.info(f"[OK] [İŞLEM TAMAMLANDI] ID: {msg_id}")
+            except Exception as e:
+                logger.error(f"[ERR] [TASK HATASI] ({msg_id}): {e}")
+                try:
+                    self.data_service.mark_id_handled(msg_id)
+                except Exception as mark_err:
+                    logger.error(f"[ERR] mark_id_handled hatası ({msg_id}): {mark_err}")
+            finally:
+                self._release_message(msg)
+
+    def _release_message(self, msg):
+        """Mesajı aktif kümelerden ve kuyruk sayacından çıkarır."""
+        msg_id = msg.get('id')
+        with self.active_lock:
+            if msg_id in self.active_ids:
+                self.active_ids.remove(msg_id)
+            body = msg.get('body', '')
+            if body:
+                try:
+                    b_hash = self.data_service._normalize_and_hash(body)
+                    if b_hash in self.active_body_hashes:
+                        self.active_body_hashes.remove(b_hash)
+                except: pass
+        self.processing_queue.task_done()
 
     def _task_wrapper(self, msg, api_key):
         """Worker task wrapper to handle results and queue management."""
@@ -853,7 +936,7 @@ class OrchestratorSDK:
         Gereklilik: Ham metnin yapısal veriye dönüştürülmesi ve geçersiz konumların işaretlenmesi için kritiktir.
         Kritik Kurallar: Türkiye sınırları dışında kalan veya bulunamayan şehirler 'invalid_location' olarak işaretlenmelidir.
         """
-        msg, api_key = args
+        msg, api_key = args[0], args[1]
         msg_id = msg.get('id')
         logger.info(f"[JOB] Islem BASLADI: {msg_id} (Gönderen: {msg.get('sender_name')})")
         try:
@@ -861,8 +944,11 @@ class OrchestratorSDK:
             parser = self.base_parser
             corrected_body = msg.get('body', '')
             
-            # Parsing (Ayrıştırma)
-            shipments = parser.parse_message(corrected_body, msg.get('chat_name', ''))
+            # Parsing (Ayrıştırma) — toplu yol önceden ayrıştırmış sonucu 3. elemanda verir
+            if len(args) > 2:
+                shipments = args[2]
+            else:
+                shipments = parser.parse_message(corrected_body, msg.get('chat_name', ''))
             
             # 3. Metadata Ekleme and Initial Filtering
             import re

@@ -22,6 +22,18 @@ Tests use unittest.mock to mock API clients (no real HTTP calls).
 """
 
 import pytest
+
+import asyncio as _asyncio_run_mod
+import functools as _functools
+
+
+def _async_test(fn):
+    """pytest-asyncio yok (projede yeni bagimlilik eklenmez): async testi
+    senkron sarip asyncio.run ile calistirir."""
+    @_functools.wraps(fn)
+    def _wrapper(*args, **kwargs):
+        return _asyncio_run_mod.run(fn(*args, **kwargs))
+    return _wrapper
 import asyncio
 import json
 import os
@@ -42,7 +54,7 @@ from text_gen_parser import TextGenParser
 class TestStage1MaxTokensParameter:
     """AC#1: Stage 1 (location extraction) DeepSeek and Groq calls include max_tokens=1500."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_stage1_deepseek_max_tokens_parameter_included(self):
         """
         Given: A message to parse (triggers Stage 1)
@@ -98,7 +110,7 @@ class TestStage1MaxTokensParameter:
             assert 'max_tokens' in stage1_call_kwargs, f"max_tokens not found in Stage 1 DeepSeek call kwargs: {stage1_call_kwargs.keys()}"
             assert stage1_call_kwargs['max_tokens'] == 1500, f"Expected Stage 1 max_tokens=1500, got {stage1_call_kwargs.get('max_tokens')}"
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_stage1_groq_max_tokens_parameter_included(self):
         """
         Given: DeepSeek fails in Stage 1
@@ -153,7 +165,7 @@ class TestStage1MaxTokensParameter:
 class TestStage2MaxTokensParameter:
     """AC#2: Stage 2 (merged location+JSON extraction) DeepSeek and Groq calls include max_tokens=1500."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_stage2_deepseek_max_tokens_parameter_included(self):
         """
         Given: parse_async is invoked with a logistics message
@@ -212,7 +224,7 @@ class TestStage2MaxTokensParameter:
             assert call_kwargs['max_tokens'] == 1500, \
                 f"Expected Stage 2 DeepSeek max_tokens=1500, got {call_kwargs.get('max_tokens')}"
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_stage2_groq_max_tokens_parameter_included(self):
         """
         Given: parse_async is invoked, Stage 2 DeepSeek fails
@@ -277,7 +289,7 @@ class TestStage2MaxTokensParameter:
 class TestNormalMessageNoCap:
     """AC#3: Normal messages (~300-500 tokens) don't trigger the cap; complete JSON returned; existing behavior unchanged."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_normal_message_does_not_trigger_cap(self):
         """
         Given: A normal logistics message (single or double route)
@@ -350,7 +362,7 @@ class TestNormalMessageNoCap:
             assert deepseek_client_mock.chat.completions.create.call_count == 1, \
                 f"Expected exactly 1 DeepSeek call (Stage2 only), got {deepseek_client_mock.chat.completions.create.call_count}"
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_large_message_approaching_cap_but_not_triggered(self):
         """
         Given: A message with many routes (approaching cap but not exceeded)
@@ -411,7 +423,7 @@ class TestNormalMessageNoCap:
 class TestJsonTruncatedAtMaxTokens:
     """AC#4: When AI response is truncated (finish_reason='length'), JSON parse fails, existing fallback logic kicks in, and log contains 'truncated_at_max_tokens'."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_stage2_json_truncated_triggers_fallback_and_logs(self, caplog):
         """
         Given: parse_async is invoked, Stage 2 JSON is truncated at cap
@@ -486,7 +498,7 @@ class TestJsonTruncatedAtMaxTokens:
             # result bir liste olmalı (crash olmamalı)
             assert isinstance(result, list), "Result should be a list even with truncated JSON"
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_stage1_json_truncated_triggers_fallback(self, caplog):
         """
         Given: Stage 1 text extraction truncated at cap
@@ -569,7 +581,7 @@ class TestJsonTruncatedAtMaxTokens:
 class TestMaxTokensApiRejection:
     """AC#5: If max_tokens parameter is rejected by API, existing exception-handling and fallback logic handles it."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_max_tokens_parameter_rejected_triggers_fallback(self):
         """
         Given: Stage 2 DeepSeek call with max_tokens=1500
@@ -639,7 +651,7 @@ class TestMaxTokensApiRejection:
 class TestAllMaxTokensCallsIncluded:
     """Integration test: Verify all API call sites (Stage 2 DS + fallback Groq) include max_tokens=1500."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_all_api_calls_have_max_tokens(self):
         """
         Given: A message that exercises DeepSeek success and fallback scenarios

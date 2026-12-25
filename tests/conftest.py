@@ -85,3 +85,67 @@ def pytest_collection_finish(session):
             f"alindigindan (del sys.modules[...] veya monkeypatch.setitem) emin olun.",
             returncode=1,
         )
+
+# asili-kapanis: test sonrasi OrchestratorSDK orneklerini kapat.
+# Test kendi olusturdugu orkestratorun executor kuyrugunu / background
+# dongusunu kapatmazsa, interpreter kapanisinda concurrent.futures
+# _python_exit tum executor thread'lerini join eder ve kuyrukta kalan
+# is sayisi kadar surec asili kalir (artifacts/llm-toplu-istek/thread-dump.txt).
+import queue
+import weakref
+
+_ORKESTRATOR_ORNEKLERI = weakref.WeakSet()
+
+
+def _orkestrator_kaydini_hazirla():
+    mod = sys.modules.get("src.parsers.veri_cekici_ayristirici")
+    cls = getattr(mod, "OrchestratorSDK", None) if mod is not None else None
+    if not isinstance(cls, type) or getattr(cls, "_kapanis_kaydi", False):
+        return
+    orijinal_init = cls.__init__
+
+    def __init__(self, *args, **kwargs):
+        orijinal_init(self, *args, **kwargs)
+        _ORKESTRATOR_ORNEKLERI.add(self)
+
+    cls.__init__ = __init__
+    cls._kapanis_kaydi = True
+
+
+def _orkestratori_kapat(orkestrator):
+    try:
+        orkestrator.stop_event.set()
+    except Exception:
+        pass
+    kuyruk = getattr(orkestrator, "processing_queue", None)
+    if isinstance(kuyruk, queue.Queue):
+        while True:
+            try:
+                kuyruk.get_nowait()
+                kuyruk.task_done()
+            except Exception:
+                break
+    havuz = getattr(orkestrator, "executor", None)
+    if havuz is not None:
+        try:
+            havuz.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+    worker = getattr(orkestrator, "worker_thread", None)
+    if worker is not None and worker.is_alive():
+        worker.join(timeout=3)
+
+
+@pytest.fixture(autouse=True)
+def orkestrator_kapanisi():
+    """Her testten sonra test tarafindan olusturulan OrchestratorSDK
+    orneklerini kapatir: stop_event set, kuyruk bosaltilir, executor
+    shutdown(wait=False, cancel_futures=True), singleton sifirlanir."""
+    _orkestrator_kaydini_hazirla()
+    yield
+    mod = sys.modules.get("src.parsers.veri_cekici_ayristirici")
+    for orkestrator in list(_ORKESTRATOR_ORNEKLERI):
+        _orkestratori_kapat(orkestrator)
+    if mod is not None and getattr(mod, "_orchestrator_instance", None) is not None:
+        if any(mod._orchestrator_instance is o for o in list(_ORKESTRATOR_ORNEKLERI)):
+            mod._orchestrator_instance = None
