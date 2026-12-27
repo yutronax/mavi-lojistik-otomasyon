@@ -1,0 +1,6 @@
+{
+  "artifacts_dizini": "artifacts",
+  "durum_dosyasi": "DURUM.md",
+  "inceleme_yollari": ["src", "tools", "sidecar", "text_gen_parser.py", "production_parser.py", "vps_main.py"],
+  "ek_pre_commit": "araclar/hooks/proje-pre-commit"
+}

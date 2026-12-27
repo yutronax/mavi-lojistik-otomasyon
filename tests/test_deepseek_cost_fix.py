@@ -15,6 +15,18 @@ Tests use unittest.mock to mock API clients (no real HTTP calls).
 """
 
 import pytest
+
+import asyncio as _asyncio_run_mod
+import functools as _functools
+
+
+def _async_test(fn):
+    """pytest-asyncio yok (projede yeni bagimlilik eklenmez): async testi
+    senkron sarip asyncio.run ile calistirir."""
+    @_functools.wraps(fn)
+    def _wrapper(*args, **kwargs):
+        return _asyncio_run_mod.run(fn(*args, **kwargs))
+    return _wrapper
 import asyncio
 import json
 import os
@@ -37,7 +49,7 @@ from text_gen_parser import TextGenParser
 class TestDeepSeekPrimaryModel:
     """AC#1: DeepSeek (now primary) is tried first, not Groq."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_parse_async_tries_deepseek_first(self):
         """
         Integration test: Mock DeepSeek client to succeed, verify it's called first
@@ -92,7 +104,7 @@ class TestDeepSeekPrimaryModel:
 class TestDeepSeekAPIFailure:
     """AC#2: On DeepSeek API failure, Groq fallback is triggered."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_deepseek_api_error_triggers_groq_fallback(self):
         """
         Given: DeepSeek API returns an error (exception)
@@ -144,7 +156,7 @@ class TestDeepSeekAPIFailure:
 class TestDeepSeekEmptyResultFallback:
     """AC#3: On DeepSeek success but empty routes, Groq is retried."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_deepseek_empty_routes_triggers_groq(self):
         """
         Given: DeepSeek API succeeds but returns empty routes list
@@ -209,7 +221,7 @@ class TestDeepSeekEmptyResultFallback:
 class TestAllModelsFail:
     """AC#4: When all models fail, empty list [] is returned."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_all_models_fail_returns_empty_list(self):
         """
         Given: Both Groq and DeepSeek APIs fail with errors
@@ -246,7 +258,7 @@ class TestAllModelsFail:
 class TestDeepSeekRateLimit:
     """AC#5: On DeepSeek rate-limit (429), Groq fallback occurs."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_deepseek_429_rate_limit_fallback(self):
         """
         Given: DeepSeek API returns 429 (rate limit)
@@ -398,7 +410,7 @@ class TestTrackSpendProvider:
 class TestHappyPathDeepSeek:
     """Integration test: DeepSeek success → no Groq call → cost recorded with provider."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_happy_path_deepseek_success(self):
         """
         Given: Message arrives for parsing

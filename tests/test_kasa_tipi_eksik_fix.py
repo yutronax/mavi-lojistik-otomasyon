@@ -14,6 +14,18 @@ VehicleTypeMatcher can be tested with real yuk_tipi.json (pure file I/O, not ext
 """
 
 import pytest
+
+import asyncio as _asyncio_run_mod
+import functools as _functools
+
+
+def _async_test(fn):
+    """pytest-asyncio yok (projede yeni bagimlilik eklenmez): async testi
+    senkron sarip asyncio.run ile calistirir."""
+    @_functools.wraps(fn)
+    def _wrapper(*args, **kwargs):
+        return _asyncio_run_mod.run(fn(*args, **kwargs))
+    return _wrapper
 import asyncio
 import json
 import os
@@ -36,7 +48,7 @@ from src.utils.vehicle_type_matcher import VehicleTypeMatcher
 class TestHappyPathRuleMatch:
     """AC#1: When rule matches, kasa_tipi is rule value; no uncertainty flag or flag=False."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_rule_match_happy_path_no_uncertainty_flag(self):
         """
         Given: Message with a known pattern that matches yuk_tipi.json rule
@@ -103,7 +115,7 @@ class TestHappyPathRuleMatch:
 class TestNoHintUncertainty:
     """AC#2: Message has NO body-type keywords → kasa_tipi defaults, flag=True, reason='ipucu_yok'."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_no_hint_sets_uncertainty_ipucu_yok(self):
         """
         Given: Message with NO body-type keywords (e.g., only city names, no "AÇIK", "KAPALI", etc.)
@@ -160,7 +172,7 @@ class TestNoHintUncertainty:
 class TestHintButNoRuleMatch:
     """AC#3: Message has body-type keyword but rule didn't match → flag=True, reason='kural_eslesmedi' + file write."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_hint_but_no_match_writes_unmatched_log(self):
         """
         Given:
@@ -232,7 +244,7 @@ class TestHintButNoRuleMatch:
 class TestMultiRouteIndependentEvaluation:
     """AC#4: Multiple routes → each route has independent kasa_tipi_belirsiz status."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_multi_route_independent_flags(self):
         """
         Given: A message with TWO routes:
@@ -364,7 +376,7 @@ class TestVehicleTypeMatcherKeywordExtraction:
 class TestEdgeCases:
     """Edge cases and boundary conditions."""
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_route_with_missing_optional_fields(self):
         """
         Given: A route JSON with minimal fields (no 'type' or 'isim')
@@ -396,7 +408,7 @@ class TestEdgeCases:
         route = result[0]
         assert 'kasa_tipi' in route, "Should still set kasa_tipi"
 
-    @pytest.mark.asyncio
+    @_async_test
     async def test_empty_routes_list(self):
         """
         Given: A valid JSON response with empty routes list

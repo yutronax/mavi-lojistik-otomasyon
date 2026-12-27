@@ -33,6 +33,18 @@ Key Assumptions (from plan.md):
 """
 
 import pytest
+
+import asyncio as _asyncio_run_mod
+import functools as _functools
+
+
+def _async_test(fn):
+    """pytest-asyncio yok (projede yeni bagimlilik eklenmez): async testi
+    senkron sarip asyncio.run ile calistirir."""
+    @_functools.wraps(fn)
+    def _wrapper(*args, **kwargs):
+        return _asyncio_run_mod.run(fn(*args, **kwargs))
+    return _wrapper
 import sys
 import os
 import asyncio
@@ -64,10 +76,10 @@ sys.modules['pymongo.errors'] = _pymongo_errors_mock
 from text_gen_parser import TextGenParser
 
 
-@pytest.mark.asyncio
 class TestClientClose:
     """AC-2, AC-3: Client close() guarantee"""
 
+    @_async_test
     async def test_deepseek_client_closed_on_success(self):
         """
         Given: parse_async() başarılı bir DeepSeek API çağrısı yapıyor
@@ -98,6 +110,7 @@ class TestClientClose:
                     # CRITICAL: close() must be called
                     mock_client.close.assert_called()
 
+    @_async_test
     async def test_deepseek_client_closed_on_exception(self):
         """
         Given: parse_async() DeepSeek API çağrısı exception fırlatıyor
@@ -121,6 +134,7 @@ class TestClientClose:
                 # CRITICAL: close() must be called even on exception
                 mock_client.close.assert_called()
 
+    @_async_test
     async def test_groq_client_closed_on_success(self):
         """
         Given: parse_async() başarılı bir Groq API çağrısı yapıyor
@@ -150,6 +164,7 @@ class TestClientClose:
                     # CRITICAL: close() must be called
                     mock_client.close.assert_called()
 
+    @_async_test
     async def test_groq_client_closed_on_exception(self):
         """
         Given: parse_async() Groq API çağrısı exception fırlatıyor
@@ -172,6 +187,7 @@ class TestClientClose:
                 # CRITICAL: close() must be called even on exception
                 mock_client.close.assert_called()
 
+    @_async_test
     async def test_all_client_types_closed_in_fallback_chain(self):
         """
         AC-3 (partial): parse_async() model fallback döngüsünde (DeepSeek -> Groq -> etc.)
@@ -211,7 +227,6 @@ class TestClientClose:
                     mock_groq.close.assert_called()
 
 
-@pytest.mark.asyncio
 class TestClientCloseMultiThreaded:
     """AC-3: Multi-threaded scenario with asyncio.run() per thread"""
 
@@ -274,6 +289,7 @@ class TestClientCloseMultiThreaded:
         # (with proper client.close() implementation)
         assert len(event_loop_errors) == 0, \
             f"Expected no 'Event loop is closed' errors, got: {event_loop_errors}"
+    @_async_test
     async def test_close_exception_does_not_propagate(self):
         """
         AC-2: client.close() exception'ı parse_async() sonucunu bozmamali.

@@ -62,3 +62,9 @@ build/
 _arsiv/
 archive/
 mavi_project.tar.gz
+
+# YZ akisi: ham model yanitlari ve repo paketleri (ilan verisi / kisisel bilgi icerir)
+artifacts/**/ham*/
+artifacts/proje-anlama/repo-*.txt
+artifacts/proje-anlama/dosyalar.txt
+.venv/
