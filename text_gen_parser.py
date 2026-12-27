@@ -22,6 +22,7 @@ from datetime import datetime
 from src.utils.file_operations import save_json_safe, load_json_safe
 from src.services.persistence_manager import persistence_manager
 from src.utils.api_key_manager import get_default_manager
+from src.utils.phone_utils import PHONE_PATTERN, mask_phones, normalize_phone, unmask
 
 # Logging setup
 logger = logging.getLogger(__name__)
@@ -604,9 +605,11 @@ class TextGenParser:
         """Asynchronously parse logistics message with full logic recovery."""
         # 0. Clean Message (Emoji separation, symbol normalization)
         message = self._clean_message(message)
+        mask_enabled = os.getenv('LLM_MASK_PHONES', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+        llm_message, phone_mapping = mask_phones(message) if mask_enabled else (message, {})
         
         # 1. Context Preparation
-        relevant_rules = self.vehicle_matcher.get_relevant_rules(message)
+        relevant_rules = self.vehicle_matcher.get_relevant_rules(llm_message)
         rules_context = ""
         if relevant_rules:
             rules_context = "\n\nCRITICAL VEHICLE/LOAD TYPE RULES:\n"
@@ -614,11 +617,11 @@ class TextGenParser:
                 out = rule['output']
                 rules_context += f"- If '{rule['pattern']}': Set arac_tipi={out.get('ARAÇ TİPİ')}, kasa_tipi={out.get('KASA TİPİ')}\n"
         
-        loc_context = self.city_validator.get_loc_context(message)
+        loc_context = self.city_validator.get_loc_context(llm_message)
         
         # --- HALLUCINATION PROTECTION ---
         # If no locations found in registry AND message is short, do NOT call AI.
-        if "No specific location matches found" in loc_context and len(message) < 100:
+        if "No specific location matches found" in loc_context and len(llm_message) < 100:
             logger.info(f"🚫 Hallucination protection triggered for: '{message}'")
             release_hourly_reservation()  # AC-3: Rezervasyon yok, reservasyon geri al
             return []
@@ -628,13 +631,13 @@ class TextGenParser:
         # No separate API call needed.
 
         # 3. Final Parse Call (Stage 2)
-        target_model = self._get_model_for_message(message)
+        target_model = self._get_model_for_message(llm_message)
         
         system_prompt = SYSTEM_PROMPT_TR
 
         # Prepare STEP-BY-STEP REASONING instruction for complex messages (150+ chars)
         reasoning_instruction = ""
-        if len(message) > 150:
+        if len(llm_message) > 150:
             reasoning_instruction = """
 STEP-BY-STEP REASONING (for messages with multiple sections or complex structure):
 Before producing the final JSON, first reason through the message in "akil_yurutme":
@@ -654,14 +657,14 @@ STRICT RULE: Only extract routes explicitly stated. Do NOT invent locations.
 {rules_context}
 
 MESSAGE TO PARSE:
-{message.strip()}
+{llm_message.strip()}
 
 Return ONLY a JSON object in this format:
 {{"akil_yurutme": "Section-by-section reasoning: identify origins/destinations from headers and lists, apply NO-CHAINING rule, confirm ORIGIN -> DESTINATION pairs", "routes": [{{ "nereden_il": "CITY", "nereden_ilce": "DISTRICT", "nereye_il": "CITY", "nereye_ilce": "DISTRICT", "type": "VEHICLE", "isim": "COMPANY" }}]}}"""
 
         # 413 Payload Too Large protection
-        if len(message) > 8000:
-            message = message[:8000] + "... [TRUNCATED]"
+        if len(llm_message) > 8000:
+            llm_message = llm_message[:8000] + "... [TRUNCATED]"
 
         # Primary model: DeepSeek (model_robust + fallback_models), Fallback: Groq
         models_to_try = [self.model_robust] + self.fallback_models + ['openai/gpt-oss-20b']
@@ -762,7 +765,7 @@ Return ONLY a JSON object in this format:
                             # JSON parse error: let _process_raw_json_async handle it
                             pass
 
-                        return await self._process_raw_json_async(text, message)
+                        return await self._process_raw_json_async(unmask(text, phone_mapping), message)
                     except RuntimeError as e:
                         if "interpreter shutdown" in str(e):
                             return []
@@ -949,20 +952,23 @@ Return ONLY a JSON object in this format:
         for it in items or []:
             hid = it.get('id')
             message = self._clean_message(it.get('text', '') or '')
-            relevant_rules = self.vehicle_matcher.get_relevant_rules(message)
+            mask_enabled = os.getenv('LLM_MASK_PHONES', 'true').strip().lower() not in ('0', 'false', 'no', 'off')
+            llm_message, phone_mapping = mask_phones(message) if mask_enabled else (message, {})
+            relevant_rules = self.vehicle_matcher.get_relevant_rules(llm_message)
             rules_context = ""
             if relevant_rules:
                 rules_context = "\n\nCRITICAL VEHICLE/LOAD TYPE RULES:\n"
                 for rule in relevant_rules:
                     out = rule['output']
                     rules_context += f"- If '{rule['pattern']}': Set arac_tipi={out.get('ARAÇ TİPİ')}, kasa_tipi={out.get('KASA TİPİ')}\n"
-            loc_context = self.city_validator.get_loc_context(message)
-            if "No specific location matches found" in loc_context and len(message) < 100:
+            loc_context = self.city_validator.get_loc_context(llm_message)
+            if "No specific location matches found" in loc_context and len(llm_message) < 100:
                 logger.info(f"🚫 Hallucination protection triggered for: '{message}'")
                 release_hourly_reservation()
                 results[hid] = []
                 continue
-            pending.append({'id': hid, 'raw': it.get('text', '') or '', 'msg': message,
+            pending.append({'id': hid, 'raw': it.get('text', '') or '', 'msg': llm_message,
+                            'original_msg': message, 'phone_mapping': phone_mapping,
                             'rules_context': rules_context, 'loc_context': loc_context})
 
         for start in range(0, len(pending), BATCH_MAX_ITEMS):
@@ -983,10 +989,10 @@ Return ONLY a JSON object in this format:
                     release_hourly_reservation()
             for pos, routes in good.items():
                 g = group[pos - 1]
-                message = g['msg'][:8000] if len(g['msg']) <= 8000 else g['msg'][:8000] + "... [TRUNCATED]"
+                message = g['original_msg'][:8000] if len(g['original_msg']) <= 8000 else g['original_msg'][:8000] + "... [TRUNCATED]"
                 feed = []
                 for r in routes:
-                    d = {k: ("" if r.get(k) is None else r.get(k)) for k in BATCH_ROUTE_KEYS}
+                    d = {k: unmask("" if r.get(k) is None else str(r.get(k)), g['phone_mapping']) for k in BATCH_ROUTE_KEYS}
                     if not d['isim']:
                         d['isim'] = 'Bilinmiyor'
                     feed.append(d)
@@ -1095,8 +1101,8 @@ Return ONLY a JSON object in this format:
         # Pre-process message for context
         msg_lines = message.split('\n')
         msg_up = message.upper().replace('İ', 'İ').replace('I', 'I')
-        phone_match = re.search(r"(0\s*5\d{2}[\s\.\-\(\)]*\d{3}[\s\.\-\(\)]*\d{2}[\s\.\-\(\)]*\d{2})", message)
-        default_phone = re.sub(r'\D', '', phone_match.group(1)) if phone_match else ""
+        phone_match = PHONE_PATTERN.search(message)
+        default_phone = normalize_phone(phone_match.group(0)) if phone_match else ""
 
         # --- GLOBAL PRICE DETECTION (DISABLED BY USER REQUEST) ---
         global_price = "SORUNUZ"

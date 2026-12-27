@@ -1,5 +1,43 @@
 import re
-from typing import List
+from typing import Dict, List, Tuple
+
+
+PHONE_PATTERN = re.compile(
+    r'(?<!\d)(?:'
+    r'(?:(?:(?:\+90|0090|90|0)[\s.\-]*(?:\(\s*)?[2-5]\d{2}(?:\s*\))?)|'
+    r'(?:\(\s*0?[2-5]\d{2}\s*\)|0?[2-5]\d{2}))'
+    r'[\s.\-]*\d{3}[\s.\-]*(?:\d{2}[\s.\-]*\d{2}|\d{4})|'
+    r'444[\s.\-]*\d[\s.\-]*\d{3}'
+    r')(?!\d)'
+)
+
+
+def mask_phones(text: str) -> Tuple[str, Dict[str, str]]:
+    if not text:
+        return text, {}
+
+    mapping: Dict[str, str] = {}
+    phone_tokens: Dict[str, str] = {}
+
+    def replace(match: re.Match) -> str:
+        original = match.group(0)
+        identity = normalize_phone(original)
+        token = phone_tokens.get(identity)
+        if token is None:
+            token = f"[TEL{len(phone_tokens) + 1}]"
+            phone_tokens[identity] = token
+            mapping[token] = original
+        return token
+
+    return PHONE_PATTERN.sub(replace, text), mapping
+
+
+def unmask(text: str, mapping: Dict[str, str]) -> str:
+    if not text or not mapping:
+        return text
+    for token, phone in mapping.items():
+        text = text.replace(token, phone)
+    return text
 
 def normalize_phone(phone_str: str) -> str:
     """

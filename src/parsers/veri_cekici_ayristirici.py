@@ -60,7 +60,7 @@ from src.utils.config import (
 # Production Parser - Text Generation with Per-Route Type Matching
 sys.path.insert(0, PROJECT_ROOT)
 from production_parser import ProductionParser
-from src.utils.phone_utils import is_phone_in_list
+from src.utils.phone_utils import PHONE_PATTERN, is_phone_in_list
 import text_gen_parser
 
 from src.utils.file_operations import save_json_safe, load_json_safe
@@ -176,8 +176,7 @@ def _is_junk_message(message: str) -> bool:
 
     # Check for Turkish phone number format (0XXX-XXX-XX-XX or 0XXXXXXXXXX)
     # More flexible with spaces/dashes: allows "0546 -183- 0165" format
-    phone_pattern = r'\b0\d{3}[\s\-]+\d{3}[\s\-]+\d{2}[\s\-]+\d{2}\b|\b0\d{10,11}\b'
-    if re.search(phone_pattern, message):
+    if PHONE_PATTERN.search(message):
         return False  # Found phone, NOT junk
 
     # No signals found = junk
