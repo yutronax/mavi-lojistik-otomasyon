@@ -30,6 +30,8 @@ Mimari özet: `artifacts/proje-anlama/mimari-ozet.md`
 
 - 2026-12-25 (gelir, `artifacts/finans/gelir-*.md`): Türk emsaller (kaynaklı): Yükbul nakliyeci ₺1.999/ay; NakliyeBul nakliyeci 499 TL/ay (yük sahibi ücretsiz, ek 10 iletişim 149 TL); TIRport nakliyeciye ücretsiz/%0 komisyon. İki model de öneriyor: önce ücretsiz borsa (likidite), sonra nakliyeci Premium 199-499 TL/ay (anlık yük alarmı, rota/dönüş yükü). Sabit gider ~400-4.000 TL/ay → başabaş 2-22 abone. LLM gelirin <%1-4'ü. EN BÜYÜK RİSK: WhatsApp şartları otomatik veri toplamayı yasaklıyor + KVKK (telefon/isim yayını için hukuki dayanak/açık rıza) — iki model de teyit etti; avukat görüşü gerekli.
 
+- 2026-12-27 (hukuk ön araştırma, `artifacts/hukuk/`; hukuki tavsiye değil): Mevcut grup okuma (Baileys/Whapi) iki modelde de YÜKSEK RİSK — WhatsApp ToS otomatik erişim/scraping yasağı, hesap yasaklanabilir; Groups API yalnız OBA işletmenin kendi gruplarını yönetmesi için, başkasının grubunu okuma yolu yok (DOĞRULANMADI). KVKK: alenileştirilmiş veri amaç dışı kullanılamaz (Kurul yaptırımı, ikincil kaynak); yurt dışı aktarımda açık rıza yolu 1.9.2024'te bitti → standart sözleşme + 5 iş günü bildirim; VERBİS <50 çalışan ve <100 M TL bilanço muaf. 2026 cezaları: Kurul kararına aykırılık 427.263–17.092.242 TL. Önerilen: (1) telefon/adı LLM'e göndermeden yerelde çıkar, (2) telefon yayınını bırak → platform içi aracılı iletişim, (3) orta vadede ilan sahibi Cloud API numarasına/forma kendisi gönderir + açık rıza. Avukat soruları `artifacts/hukuk/perplexity-cevap.md` §5. ChatGPT cevabı yarım kaldı.
+
 ## Ölçümler (artifacts/)
 
 - `olcum/olcum-sonuc.md`: birebir tekrar %8-28, çöp %7-12, kuralla çözülebilir %38 (kesinlik %93). 500 ham ilan → ~206-244 LLM ilanı/saat.
